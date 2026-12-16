@@ -6,6 +6,8 @@ on:
     branches: [next]
     paths:
       - '.github/workflows/hx5-9slite.yml'
+      - 'package/zte/luci-app-zte-pon/**'
+      - 'target/linux/zte/zx279133/base-files/**'
       - 'target/linux/zte/image/boards/community/cmdc_hx5-9slite.mk'
       - 'target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-cmdc-hx5-9slite.dts'
 
@@ -40,15 +42,18 @@ jobs:
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
           CONFIG_PACKAGE_tailscale=y
-          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_luci-app-tailscale-community=y
+          CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y
+          CONFIG_PACKAGE_kmod-npu-tun=y
           EOF
           if grep -Rq '^define Package/tailscaled$' feeds/packages/net/tailscale; then
             echo CONFIG_PACKAGE_tailscaled=y >> .config
           fi
           make defconfig
           for key in TARGET_zte_zx279133_DEVICE_cmdc_hx5-9slite TARGET_ROOTFS_INITRAMFS_SEPARATE \
-            PACKAGE_tailscale PACKAGE_kmod-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon; do
-            grep -Fx "CONFIG_$key=y" .config
+            PACKAGE_tailscale PACKAGE_kmod-npu-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon \
+            PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn; do
+            grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing CONFIG_$key=y"; exit 1; }
           done
       - name: Build firmware
         run: |
@@ -58,10 +63,14 @@ jobs:
         run: |
           set -euo pipefail
           root=(build_dir/target-*/root-zte)
+          test -x "${root[0]}/usr/libexec/zte-switch-uplink"
           test -x "${root[0]}/usr/sbin/tailscaled" || test -x "${root[0]}/usr/bin/tailscaled"
           test -x "${root[0]}/usr/bin/tailscale"
           mkdir release
           cd bin/targets/zte/zx279133
+          for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn luci-app-zte-pon; do
+            grep -h "^$pkg - " ./*.manifest
+          done
           for suffix in initramfs.itb squashfs-sysupgrade.bin; do
             files=( "$PWD"/*-zte-zx279133-cmdc_hx5-9slite-"$suffix" )
             test "${#files[@]}" -eq 1
