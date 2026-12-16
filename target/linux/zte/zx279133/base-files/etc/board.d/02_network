@@ -103,6 +103,7 @@ discover_direct_ports() {
 
 	if dt_node_enabled "$NPPT_DT"; then
 		nppt_name="$(dt_read_label "$NPPT_DT" "eth0")"
+		[ "$(board_name)" != cmdc,hx5-9slite ] || nppt_name=""
 	fi
 
 	# Companion switch (ZX279201): the 2.5G user port is the kernel

@@ -59,6 +59,7 @@ is_port_led_entry() {
 	local dev="$3"
 
 	case "$sysfs" in
+	green:net) return 1 ;;
 	*:lan[1-4]|*:wan) return 0 ;;
 	esac
 

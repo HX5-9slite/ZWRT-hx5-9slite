@@ -309,7 +309,8 @@ function run_mgr_subcmd(subcmd, payload) {
 	const seq = ++_tmp_seq;
 	const err_file = `/tmp/.zpon-rpc-${seq}.err`;
 	let in_file = null;
-	let cmd = `${MGR} ${subcmd}`;
+	const mgr = subcmd == 'switch-uplink' ? '/usr/libexec/zte-switch-uplink' : MGR;
+	let cmd = `${mgr} ${subcmd}`;
 
 	if (payload != null) {
 		in_file = `/tmp/.zpon-rpc-${seq}.in`;
@@ -318,16 +319,16 @@ function run_mgr_subcmd(subcmd, payload) {
 			return { code: 1, stdout: '', stderr: 'failed to allocate temp input file' };
 		inf.write(`${payload}\n`);
 		inf.close();
-		cmd = `${MGR} ${subcmd} --stdin < ${in_file}`;
+		cmd += ` --stdin < ${in_file}`;
 	} else {
-		cmd = `${MGR} ${subcmd} < /dev/null`;
+		cmd += ' < /dev/null';
 	}
 
 	const fd = popen(`${cmd} 2>${err_file}`, 'r');
 	if (!fd) {
 		if (in_file) unlink(in_file);
 		unlink(err_file);
-		return { code: 1, stdout: '', stderr: 'failed to execute zte-pon-mgr' };
+		return { code: 1, stdout: '', stderr: `failed to execute ${basename(mgr)}` };
 	}
 
 	const out = fd.read('all') || '';
@@ -1052,6 +1053,11 @@ const methods = {
 	bind_wan: {
 		args: { payload: '' },
 		call: function(req) { return run_mgr_subcmd('bind-wan', '' + (req.args?.payload ?? '')); }
+	},
+
+	switch_uplink: {
+		args: { payload: '' },
+		call: function(req) { return run_mgr_subcmd('switch-uplink', '' + (req.args?.payload ?? '')); }
 	},
 
 	bind_iptv: {

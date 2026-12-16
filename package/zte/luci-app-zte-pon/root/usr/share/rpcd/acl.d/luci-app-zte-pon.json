@@ -46,6 +46,7 @@
 			"ubus": {
 				"luci.zte-pon": [
 					"bind_wan",
+					"switch_uplink",
 					"bind_iptv",
 					"bind_bridge",
 					"unbind_bridge",

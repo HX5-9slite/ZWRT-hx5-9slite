@@ -6,6 +6,53 @@
 'require ui';
 'require zte-pon.api as api';
 
+var getBoard = rpc.declare({ object: 'system', method: 'board' });
+var switchUplink = rpc.declare({
+	object: 'luci.zte-pon', method: 'switch_uplink', params: [ 'payload' ], reject: true, timeout: 60000
+});
+
+function uplinkCard() {
+	var device = uci.get('network', 'wan', 'device') || uci.get('network', 'wan', 'ifname') || '';
+	var current = device.split('.')[0];
+	var ports = { pon: 'PON 光口', lan1: 'LAN1', lan2: 'LAN2', lan3: 'LAN3', lan4: 'LAN4' };
+	var select = E('select', { 'class': 'cbi-input-select', 'aria-label': '上行端口' },
+		Object.keys(ports).map(function(port) {
+			return E('option', { value: port }, ports[port]);
+		}));
+	select.value = ports[current] ? current : 'pon';
+	var button = E('button', {
+		type: 'button', 'class': 'btn cbi-button-action',
+		click: function() {
+			var port = select.value;
+			var message = port === 'pon' ? '开启 PON 激光器。' :
+				'关闭 PON 激光器。请先将管理网线接到其他 LAN 口。';
+			if (!window.confirm('将 WAN 和上网灯切换到 ' + ports[port] + '，' + message +
+				'\n切换时网络会短暂中断，未保存的表单内容会丢失。确认继续？'))
+				return;
+			select.disabled = button.disabled = true;
+			return uci.changes().then(function(changes) {
+				if (['network', 'pon', 'system', 'firewall'].some(function(pkg) {
+					return changes[pkg] && changes[pkg].length;
+				}))
+					throw new Error('请先应用或撤销待处理的配置更改');
+				return switchUplink(port);
+			}).then(function(result) {
+				if (result.code !== 0)
+					throw new Error(result.stderr || '上行切换失败');
+				window.location.reload();
+			}).catch(function(err) {
+				select.disabled = button.disabled = false;
+				ui.addNotification(null, E('p', {}, err.message), 'error');
+			});
+		}
+	}, '应用上行端口');
+	return E('section', { 'class': 'zpon-card' }, [
+		E('h3', {}, '上行端口'),
+		E('p', {}, '当前 WAN 设备：' + (device || '未配置') + '。上网灯跟随所选端口的链路和收发活动。'),
+		E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:12px;align-items:center' }, [ select, button ])
+	]);
+}
+
 var callUciCommit = rpc.declare({
 	object: 'uci',
 	method: 'commit',
@@ -266,8 +313,10 @@ return view.extend({
 				return {};
 			}),
 			uci.load('pon'),
-			uci.load('network')
+			uci.load('network'),
+			L.resolveDefault(getBoard(), {})
 		]).then(function(res) {
+			self.showUplink = res[3].board_name === 'cmdc,hx5-9slite';
 			if (!uci.get('pon', 'main'))
 				uci.add('pon', 'pon', 'main');
 			return res[0] || {};
@@ -711,6 +760,7 @@ return view.extend({
 		return m.render().then(function(mapNode) {
 			return E('div', { 'class': 'zpon-root' }, [
 				self.buildFactoryStrip(self.statusData),
+				self.showUplink ? uplinkCard() : '',
 				E('div', { 'class': 'zpon-card' }, [
 					self.modeWarnBanner || '',
 					mapNode

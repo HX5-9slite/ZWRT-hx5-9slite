@@ -1,0 +1,169 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -e
+umask 077
+
+fail() {
+	echo "$1" >&2
+	exit 1
+}
+
+port="$(cat)"
+case "$port" in pon|lan[1-4]) ;; *) fail "无效上行口" ;; esac
+[ "$(cat /tmp/sysinfo/board_name)" = cmdc,hx5-9slite ] || fail "仅支持 HX5-9sLite"
+[ "$port" = pon ] || [ -d "/sys/class/net/$port" ] || fail "上行口不存在"
+lock=/tmp/zte-switch-uplink.lock
+mkdir "$lock" || fail "上行切换正在进行"
+trap 'rm -rf "$lock"' EXIT
+mkdir "$lock/delta"
+
+cfg() {
+	uci -q -t "$lock/delta" "$@"
+}
+get() {
+	cfg get "$1" || true
+}
+sections() {
+	cfg show "$1" | sed -n "s/=$2$//p"
+}
+
+for pkg in network pon system firewall; do
+	changes="$(uci -q changes "$pkg")"
+	[ -z "$changes" ] || fail "请先应用或撤销 $pkg 的待处理更改"
+	cp -p "/etc/config/$pkg" "$lock/$pkg"
+done
+
+[ "$(get network.lan.device)" = br-lan ] || fail "请先检查 LAN 网桥配置"
+bridge=
+for sec in $(sections network device); do
+	if [ "$(get "$sec.name")" = br-lan ]; then
+		bridge=$sec
+		[ "$(get "$sec.vlan_filtering")" != 1 ] || fail "暂不支持 VLAN 过滤网桥"
+	else
+		for member in $(get "$sec.ports"); do
+			[ "${member%%.*}" != "$port" ] || fail "所选端口已分配给其他网桥"
+		done
+	fi
+done
+[ -n "$bridge" ] || fail "未找到 br-lan"
+for sec in $(sections network interface); do
+	case "$sec" in network.wan|network.wan6) continue ;; esac
+	dev="$(get "$sec.device")"
+	[ "${dev%%.*}" != "$port" ] || fail "所选端口已被 $sec 占用"
+done
+
+old="$(get network.wan.device)"
+[ -n "$old" ] || old="$(get network.wan.ifname)"
+base=${old%%.*}
+case "$base" in ''|pon|lan[1-4]) ;; *) fail "当前 WAN 设备不支持自动切换" ;; esac
+ports="$(get "$bridge.ports")"
+case "$base" in
+	lan[1-4])
+		case " $ports " in
+			*" $base "*) ;;
+			*) [ "$base" = "$port" ] || cfg add_list "$bridge.ports=$base" ;;
+		esac ;;
+esac
+case " $ports " in
+	*" $port "*) cfg del_list "$bridge.ports=$port" ;;
+	*) [ "$port" = pon ] || [ "$port" = "$base" ] || fail "所选端口不在 LAN 网桥中" ;;
+esac
+remaining=0
+for member in $(get "$bridge.ports"); do
+	case "$member" in lan[1-4]) remaining=1 ;; esac
+done
+[ "$remaining" = 1 ] || fail "至少保留一个 LAN 管理口"
+
+if [ "$base" != "$port" ] && [ "$base" != pon ] && [ -n "$base" ]; then
+	case " $ports " in *" $base "*) fail "当前 WAN 仍在 LAN 网桥中" ;; esac
+fi
+
+enabled=0
+target=$port
+case "$old" in
+	pon.*) cfg set "pon.main.uplink_pon_device=$old" ;;
+	pon) cfg set pon.main.uplink_pon_device=pon ;;
+esac
+if [ "$port" = pon ]; then
+	enabled=1
+	saved="$(get pon.main.uplink_pon_device)"
+	case "$saved" in pon.*) target=$saved ;; esac
+elif [ "$base" != pon ]; then
+	case "$old" in lan[1-4].*) target="$port.${old#*.}" ;; esac
+fi
+cfg set "pon.main.enabled=$enabled"
+if [ -z "$(get network.wan)" ] && [ -z "$(get network.wan6)" ]; then
+	cfg set network.wan6=interface
+	cfg set network.wan6.proto=dhcpv6
+	cfg set network.wan6.device=@wan
+fi
+cfg set network.wan=interface
+[ -n "$(get network.wan.proto)" ] || cfg set network.wan.proto=dhcp
+cfg set "network.wan.device=$target"
+cfg set network.wan.auto=1
+cfg set network.wan.disabled=0
+cfg delete network.wan.ifname || true
+v6="$(get network.wan6.device)"
+[ -n "$v6" ] || v6="$(get network.wan6.ifname)"
+case "$v6" in
+	@wan|'') ;;
+	"$old"|"$base") cfg set network.wan6.device=@wan
+		cfg delete network.wan6.ifname || true ;;
+	*) fail "WAN6 使用独立设备，请先检查配置" ;;
+esac
+
+zone=
+for sec in $(sections firewall zone); do
+	if [ "$(get "$sec.name")" = wan ]; then
+		zone=$sec
+	else
+		case " $(get "$sec.network") " in *" wan "*) fail "WAN 属于其他防火墙区域" ;; esac
+	fi
+done
+[ -n "$zone" ] || fail "找不到 WAN 防火墙区域"
+for iface in wan wan6; do
+	[ -n "$(get "network.$iface")" ] || continue
+	case " $(get "$zone.network") " in
+		*" $iface "*) ;;
+		*) cfg add_list "$zone.network=$iface" ;;
+	esac
+done
+
+led=system.zte_uplink
+for sec in $(sections system led); do
+	if [ "$(get "$sec.sysfs")" = green:net ]; then
+		led=$sec
+		break
+	fi
+done
+[ "$(get "$led")" = led ] || cfg set "$led=led"
+cfg set "$led.name=Internet"
+cfg set "$led.sysfs=green:net"
+cfg set "$led.trigger=netdev"
+cfg set "$led.dev=$port"
+cfg set "$led.mode=link tx rx"
+
+apply_runtime() {
+	/etc/init.d/zte-pond reload &&
+	ubus call network reload &&
+	/etc/init.d/firewall reload &&
+	/etc/init.d/led restart
+}
+
+restore_config() {
+	for pkg in network pon system firewall; do
+		cp -p "$lock/$pkg" "/etc/config/$pkg" || return 1
+	done
+}
+
+for pkg in network pon system firewall; do
+	if ! cfg commit "$pkg"; then
+		restore_config || fail "恢复配置失败，请检查配置文件"
+		fail "配置保存失败，已回退"
+	fi
+done
+
+if ! apply_runtime >&2; then
+	restore_config && apply_runtime >&2 || fail "切换及恢复服务失败，请检查网络配置"
+	fail "服务重载失败，已恢复原配置"
+fi
