@@ -59,15 +59,30 @@ jobs:
         run: |
           make download -j8
           make -j"$(nproc)" || make -j1 V=s
+      - name: Save raw build outputs before verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hx5-9slite-unverified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            bin/targets/zte/zx279133/*.itb
+            bin/targets/zte/zx279133/*.bin
+            bin/targets/zte/zx279133/*.manifest
+            bin/targets/zte/zx279133/sha256sums
+          if-no-files-found: error
+          retention-days: 7
       - name: Check images and installed binaries
         run: |
           set -euo pipefail
+          trap 'echo "::error::Verification failed at line $LINENO: $BASH_COMMAND"' ERR
+          shopt -s nullglob
           root=(build_dir/target-*/root-zte)
-          test -x "${root[0]}/usr/libexec/zte-switch-uplink"
-          test -x "${root[0]}/usr/sbin/tailscaled" || test -x "${root[0]}/usr/bin/tailscaled"
-          test -x "${root[0]}/usr/bin/tailscale"
+          test "${#root[@]}" -eq 1
+          for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale; do
+            test -x "${root[0]}/$exe" || { echo "::error::Missing executable: $exe"; exit 1; }
+          done
           mkdir release
           cd bin/targets/zte/zx279133
+          shopt -u nullglob
           for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn luci-app-zte-pon; do
             grep -h "^$pkg - " ./*.manifest
           done
