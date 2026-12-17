@@ -6,6 +6,8 @@ on:
     branches: [next]
     paths:
       - '.github/workflows/hx5-9slite.yml'
+      - 'package/utils/fwupdate/**'
+      - 'package/utils/luci-app-fwupdate/**'
       - 'package/zte/luci-app-zte-pon/**'
       - 'target/linux/zte/zx279133/base-files/**'
       - 'target/linux/zte/image/boards/community/cmdc_hx5-9slite.mk'
@@ -22,6 +24,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Prepare build host
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -47,6 +50,8 @@ jobs:
           CONFIG_PACKAGE_kmod-npu-tun=y
           CONFIG_PACKAGE_zte-meshd=y
           CONFIG_PACKAGE_luci-app-zte-mesh=y
+          CONFIG_PACKAGE_luci-app-fwupdate=y
+          CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn=y
           EOF
           if grep -Rq '^define Package/tailscaled$' feeds/packages/net/tailscale; then
             echo CONFIG_PACKAGE_tailscaled=y >> .config
@@ -55,6 +60,7 @@ jobs:
           for key in TARGET_zte_zx279133_DEVICE_cmdc_hx5-9slite TARGET_ROOTFS_INITRAMFS_SEPARATE \
             PACKAGE_tailscale PACKAGE_kmod-npu-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon \
             PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn \
+            PACKAGE_fwupdate PACKAGE_luci-app-fwupdate PACKAGE_luci-i18n-fwupdate-zh-cn \
             PACKAGE_zte-meshd PACKAGE_luci-app-zte-mesh; do
             grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing CONFIG_$key=y"; exit 1; }
           done
@@ -83,10 +89,13 @@ jobs:
           for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale usr/sbin/zte-meshd; do
             test -x "${root[0]}/$exe" || { echo "::error::Missing executable: $exe"; exit 1; }
           done
+          revision=$(sed -n "s/^DISTRIB_REVISION='\(.*\)'$/\1/p" "${root[0]}/etc/openwrt_release")
+          [[ "$revision" =~ ^r[1-9][0-9]*-[0-9a-f]+$ ]]
           mkdir release
           cd bin/targets/zte/zx279133
           shopt -u nullglob
           for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
+            fwupdate luci-app-fwupdate luci-i18n-fwupdate-zh-cn \
             luci-app-zte-pon zte-meshd luci-app-zte-mesh; do
             grep -h "^$pkg - " ./*.manifest
           done
@@ -94,7 +103,7 @@ jobs:
             files=( "$PWD"/*-zte-zx279133-cmdc_hx5-9slite-"$suffix" )
             test "${#files[@]}" -eq 1
             test -s "${files[0]}"
-            cp "${files[0]}" "$GITHUB_WORKSPACE/release/"
+            cp "${files[0]}" "$GITHUB_WORKSPACE/release/zwrt-hx5-9slite-${suffix%.*}-$revision.${suffix##*.}"
           done
           cd "$GITHUB_WORKSPACE/release"
           fdtget -l ./*.itb /configurations | grep -Fx conf@00180490
@@ -124,7 +133,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum -c SHA256SUMS
-          tag="hx5-9slite-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          images=(zwrt-hx5-9slite-squashfs-sysupgrade-*.bin)
+          test "${#images[@]}" -eq 1
+          [[ "${images[0]}" =~ ^zwrt-hx5-9slite-squashfs-sysupgrade-(r[1-9][0-9]*-[0-9a-f]+)\.bin$ ]]
+          tag="${BASH_REMATCH[1]}"
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
             --title "ZWRT HX5-9sLite V6.0 · $tag" \
             --notes "仅适用于 CMDC HX5-9sLite V6.0 (00180490)，4×GE、XG-PON，内置 Tailscale。尚未实机验证，请先通过串口从 RAM 引导 initramfs.itb。sysupgrade.bin 仅供已适配的 ZWRT 系统升级，写入会覆盖原厂 kernel0 和用户数据区。切勿用于 HX5-9saLite。" \

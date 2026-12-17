@@ -274,7 +274,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'repo', _('GitHub repository'));
-		o.placeholder = 'cnjn/immortalwrt';
+		o.placeholder = 'HX5-9slite/ZWRT-hx5-9slite';
 
 		o = s.option(form.Value, 'mirror', _('Download mirror'),
 			_('Put in front of the image URL, for a GitHub mirror that is reachable from here. The image is still checked against the SHA-256 that GitHub publishes.'));

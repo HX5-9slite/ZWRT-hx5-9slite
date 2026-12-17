@@ -28,7 +28,7 @@ const STATE_DIR = '/tmp/fwupdate';
 const CHECK_FILE = STATE_DIR + '/check.json';
 const DOWNLOAD_FILE = STATE_DIR + '/download.json';
 const IMAGE = STATE_DIR + '/firmware.bin';
-const DEFAULT_REPO = 'cnjn/immortalwrt';
+const DEFAULT_REPO = 'HX5-9slite/ZWRT-hx5-9slite';
 const CHECK_INTERVAL = 86400;
 const RETRY_INTERVAL = 3600;
 
@@ -122,8 +122,11 @@ function curl(cfg, args) {
 	return err;
 }
 
-function release_image(rel) {
+function release_image(rel, hx5) {
 	for (let a in rel.assets || []) {
+		if (hx5 && a.name != 'zwrt-hx5-9slite-squashfs-sysupgrade-' + rel.tag_name + '.bin')
+			continue;
+
 		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
 
 		if (!m)
@@ -143,16 +146,41 @@ function release_image(rel) {
 	return null;
 }
 
+// HX5 builds are published as prereleases, which /releases/latest excludes.
+function newest_hx5(releases) {
+	let best = null;
+	let count = -1;
+
+	for (let rel in releases) {
+		let rev = parse_revision(rel.tag_name || '');
+		if (rel.draft || !rev || rev.count <= count || !release_image(rel, true)?.sha256)
+			continue;
+
+		best = rel;
+		count = rev.count;
+	}
+
+	return best;
+}
+
 function check() {
 	let cfg = config();
 	let prev = read_json(CHECK_FILE) || {};
-	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases/latest', cfg.repo);
+	let hx5 = cfg.repo == DEFAULT_REPO;
+	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases%s', cfg.repo,
+		hx5 ? '' : '/latest');
 	let out = STATE_DIR + '/release.json';
 	let err = curl(cfg, [ '--connect-timeout', '10', '--max-time', '20',
 		'-H', 'Accept: application/vnd.github+json', '-o', out, url ]);
 	let rel = err ? null : read_json(out);
 
 	fs.unlink(out);
+
+	if (hx5 && type(rel) == 'array') {
+		rel = newest_hx5(rel);
+		if (!rel)
+			err = 'No compatible HX5-9sLite release with a SHA-256 digest found';
+	}
 
 	if (!err && type(rel) != 'object')
 		err = 'GitHub sent something that is not a release';
@@ -166,7 +194,7 @@ function check() {
 			url: rel.html_url,
 			published: rel.published_at,
 			notes: rel.body,
-			image: release_image(rel)
+			image: release_image(rel, hx5)
 		};
 
 	write_json(CHECK_FILE, result);
