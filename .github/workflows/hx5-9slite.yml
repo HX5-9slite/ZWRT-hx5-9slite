@@ -31,7 +31,7 @@ jobs:
             python3-pyelftools python3-ply rsync swig unzip zlib1g-dev file wget \
             libelf-dev libgmp-dev libmpc-dev libmpfr-dev libtool device-tree-compiler \
             python3-dev libglib2.0-dev libyaml-dev ninja-build qemu-utils zstd
-      - name: Configure HX5-9sLite with Tailscale
+      - name: Configure HX5-9sLite with Tailscale and ZWRT Mesh
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
@@ -45,6 +45,8 @@ jobs:
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y
           CONFIG_PACKAGE_kmod-npu-tun=y
+          CONFIG_PACKAGE_zte-meshd=y
+          CONFIG_PACKAGE_luci-app-zte-mesh=y
           EOF
           if grep -Rq '^define Package/tailscaled$' feeds/packages/net/tailscale; then
             echo CONFIG_PACKAGE_tailscaled=y >> .config
@@ -52,7 +54,8 @@ jobs:
           make defconfig
           for key in TARGET_zte_zx279133_DEVICE_cmdc_hx5-9slite TARGET_ROOTFS_INITRAMFS_SEPARATE \
             PACKAGE_tailscale PACKAGE_kmod-npu-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon \
-            PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn; do
+            PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn \
+            PACKAGE_zte-meshd PACKAGE_luci-app-zte-mesh; do
             grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing CONFIG_$key=y"; exit 1; }
           done
       - name: Build firmware
@@ -77,13 +80,14 @@ jobs:
           shopt -s nullglob
           root=(build_dir/target-*/root-zte)
           test "${#root[@]}" -eq 1
-          for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale; do
+          for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale usr/sbin/zte-meshd; do
             test -x "${root[0]}/$exe" || { echo "::error::Missing executable: $exe"; exit 1; }
           done
           mkdir release
           cd bin/targets/zte/zx279133
           shopt -u nullglob
-          for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn luci-app-zte-pon; do
+          for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
+            luci-app-zte-pon zte-meshd luci-app-zte-mesh; do
             grep -h "^$pkg - " ./*.manifest
           done
           for suffix in initramfs.itb squashfs-sysupgrade.bin; do
