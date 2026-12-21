@@ -945,7 +945,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 		return false;
 
 	{
-		char host_hdr[80];
+		char host_hdr[sizeof(cred->host) + 2]; /* Allow IPv6 brackets. */
 		if (strncmp(cred->host, "unix:", 5U) == 0) {
 			(void)snprintf(host_hdr, sizeof(host_hdr), "localhost");
 		} else if (strchr(cred->host, ':') != NULL) {
@@ -1948,7 +1948,9 @@ static void handle_rpc_response(struct owrt_peer *p,
 		    strncmp(cred->host, "twin:", 5U) != 0 &&
 		    strncmp(cred->host, "unix:", 5U) != 0 &&
 		    strchr(cred->host, ':') == NULL) {
-			(void)snprintf(nd->mgmt_ip, sizeof(nd->mgmt_ip), "%s", cred->host);
+			size_t len = strlen(cred->host);
+			if (len < sizeof(nd->mgmt_ip))
+				memcpy(nd->mgmt_ip, cred->host, len + 1);
 		}
 		(void)snprintf(nd->tx_status, sizeof(nd->tx_status), "authenticated");
 		break;
