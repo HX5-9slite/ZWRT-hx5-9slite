@@ -4,22 +4,21 @@ on:
   workflow_dispatch:
   push:
     branches: [next]
-    paths:
-      - '.github/workflows/hx5-9slite.yml'
-      - 'package/utils/fwupdate/**'
-      - 'package/utils/luci-app-fwupdate/**'
-      - 'package/zte/luci-app-zte-pon/**'
-      - 'target/linux/zte/zx279133/base-files/**'
-      - 'target/linux/zte/image/boards/community/cmdc_hx5-9slite.mk'
-      - 'target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-cmdc-hx5-9slite.dts'
 
 permissions:
   contents: read
+
+concurrency:
+  group: hx5-9slite-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    outputs:
+      revision: ${{ steps.verify.outputs.revision }}
+      date: ${{ steps.verify.outputs.date }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -34,7 +33,7 @@ jobs:
             python3-pyelftools python3-ply rsync swig unzip zlib1g-dev file wget \
             libelf-dev libgmp-dev libmpc-dev libmpfr-dev libtool device-tree-compiler \
             python3-dev libglib2.0-dev libyaml-dev ninja-build qemu-utils zstd
-      - name: Configure HX5-9sLite with Tailscale and ZWRT Mesh
+      - name: Configure HX5-9sLite with Tailscale and ZMesh
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
@@ -48,8 +47,9 @@ jobs:
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y
           CONFIG_PACKAGE_kmod-npu-tun=y
-          CONFIG_PACKAGE_zte-meshd=y
-          CONFIG_PACKAGE_luci-app-zte-mesh=y
+          CONFIG_PACKAGE_zmeshd=y
+          CONFIG_PACKAGE_luci-app-zmesh=y
+          CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y
           CONFIG_PACKAGE_luci-app-fwupdate=y
           CONFIG_PACKAGE_luci-i18n-fwupdate-zh-cn=y
           EOF
@@ -61,7 +61,7 @@ jobs:
             PACKAGE_tailscale PACKAGE_kmod-npu-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon \
             PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn \
             PACKAGE_fwupdate PACKAGE_luci-app-fwupdate PACKAGE_luci-i18n-fwupdate-zh-cn \
-            PACKAGE_zte-meshd PACKAGE_luci-app-zte-mesh; do
+            PACKAGE_zmeshd PACKAGE_zmesh-ctl PACKAGE_luci-app-zmesh PACKAGE_luci-i18n-zmesh-zh-cn; do
             grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing CONFIG_$key=y"; exit 1; }
           done
       - name: Build firmware
@@ -71,7 +71,7 @@ jobs:
       - name: Save raw build outputs before verification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: hx5-9slite-unverified-${{ github.run_id }}-${{ github.run_attempt }}
+          name: hx5-9slite-unverified-${{ github.sha }}
           path: |
             bin/targets/zte/zx279133/*.itb
             bin/targets/zte/zx279133/*.bin
@@ -80,23 +80,28 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Check images and installed binaries
+        id: verify
         run: |
           set -euo pipefail
           trap 'echo "::error::Verification failed at line $LINENO: $BASH_COMMAND"' ERR
           shopt -s nullglob
           root=(build_dir/target-*/root-zte)
           test "${#root[@]}" -eq 1
-          for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale usr/sbin/zte-meshd; do
+          for exe in usr/libexec/zte-switch-uplink usr/sbin/tailscaled usr/sbin/tailscale \
+            usr/sbin/zmeshd usr/bin/zmesh-ctl; do
             test -x "${root[0]}/$exe" || { echo "::error::Missing executable: $exe"; exit 1; }
           done
           revision=$(sed -n "s/^DISTRIB_REVISION='\(.*\)'$/\1/p" "${root[0]}/etc/openwrt_release")
           [[ "$revision" =~ ^r[1-9][0-9]*-[0-9a-f]+$ ]]
+          [[ "$revision" == "$(./scripts/getver.sh)" && "$GITHUB_SHA" == "${revision#*-}"* ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=Asia/Shanghai git log -1 --format=%cd --date=format-local:%Y-%m-%d)" >> "$GITHUB_OUTPUT"
           mkdir release
           cd bin/targets/zte/zx279133
           shopt -u nullglob
           for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
             fwupdate luci-app-fwupdate luci-i18n-fwupdate-zh-cn \
-            luci-app-zte-pon zte-meshd luci-app-zte-mesh; do
+            luci-app-zte-pon zmeshd zmesh-ctl luci-app-zmesh luci-i18n-zmesh-zh-cn; do
             grep -h "^$pkg - " ./*.manifest
           done
           for suffix in initramfs.itb squashfs-sysupgrade.bin; do
@@ -110,14 +115,15 @@ jobs:
           tar -tf ./*.bin | grep -E '/(root|kernel)$' > "$RUNNER_TEMP/members"
           grep '/root$' "$RUNNER_TEMP/members"
           grep '/kernel$' "$RUNNER_TEMP/members"
-          sha256sum *.itb *.bin > SHA256SUMS
+          sha256sum -- *.itb *.bin > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hx5-9slite
+          name: hx5-9slite-${{ steps.verify.outputs.revision }}
           path: release/
           if-no-files-found: error
 
   publish:
+    name: Publish ${{ needs.build.outputs.revision }}
     needs: build
     if: github.ref == 'refs/heads/next'
     runs-on: ubuntu-24.04
@@ -126,20 +132,27 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hx5-9slite
+          name: hx5-9slite-${{ needs.build.outputs.revision }}
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REVISION: ${{ needs.build.outputs.revision }}
+          COMMIT_DATE: ${{ needs.build.outputs.date }}
         run: |
-          sha256sum -c SHA256SUMS
-          images=(zwrt-hx5-9slite-squashfs-sysupgrade-*.bin)
-          test "${#images[@]}" -eq 1
-          [[ "${images[0]}" =~ ^zwrt-hx5-9slite-squashfs-sysupgrade-(r[1-9][0-9]*-[0-9a-f]+)\.bin$ ]]
-          tag="${BASH_REMATCH[1]}"
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
-            --title "ZWRT HX5-9sLite V6.0 · $tag" \
-            --notes "仅适用于 CMDC HX5-9sLite V6.0 (00180490)，4×GE、XG-PON，内置 Tailscale。尚未实机验证，请先通过串口从 RAM 引导 initramfs.itb。sysupgrade.bin 仅供已适配的 ZWRT 系统升级，写入会覆盖原厂 kernel0 和用户数据区。切勿用于 HX5-9saLite。" \
-            *.itb *.bin SHA256SUMS
-          gh release view "$tag" --json assets --jq '.assets[].name' > assets.txt
-          for file in *.itb *.bin SHA256SUMS; do grep -Fx "$file" assets.txt; done
+          set -euo pipefail
+          # fwupdate matches the tag against the exact sysupgrade filename.
+          [[ "$REVISION" =~ ^r[1-9][0-9]*-[0-9a-f]+$ && "$GITHUB_SHA" == "${REVISION#*-}"* ]]
+          itb="zwrt-hx5-9slite-initramfs-$REVISION.itb"
+          bin="zwrt-hx5-9slite-squashfs-sysupgrade-$REVISION.bin"
+          sha256sum "$itb" "$bin" | cmp - SHA256SUMS
+          gh release create "$REVISION" --target "$GITHUB_SHA" --prerelease \
+            --title "ZWRT HX5-9sLite V6.0 · $COMMIT_DATE · $REVISION" \
+            --notes "仅适用于 CMDC HX5-9sLite V6.0 (00180490)，4×GE、XG-PON，内置 Tailscale 和 ZMesh。尚未实机验证，请先通过串口从 RAM 引导 initramfs.itb。sysupgrade.bin 仅供已适配的 ZWRT 系统升级，写入会覆盖原厂 kernel0 和用户数据区。切勿用于 HX5-9saLite。" \
+            "$itb" "$bin" SHA256SUMS
+          gh api "repos/$GH_REPO/releases/tags/$REVISION" > release.json
+          for file in "$itb" "$bin" SHA256SUMS; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$file" --arg digest "sha256:$digest" \
+              'any(.assets[]; .name == $name and .digest == $digest)' release.json
+          done
