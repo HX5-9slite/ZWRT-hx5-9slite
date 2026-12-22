@@ -3298,8 +3298,9 @@ static bool wsc_bridge_port_of_mac(const char *bridge, const uint8_t mac[6],
 		char ppath[320];
 		FILE *pfp;
 		unsigned long pno;
+		size_t name_len = strlen(de->d_name);
 
-		if (de->d_name[0] == '.')
+		if (de->d_name[0] == '.' || name_len >= port_sz)
 			continue;
 		(void)snprintf(ppath, sizeof(ppath), "%.240s/%.48s/port_no", path, de->d_name);
 		pfp = fopen(ppath, "r");
@@ -3308,7 +3309,7 @@ static bool wsc_bridge_port_of_mac(const char *bridge, const uint8_t mac[6],
 		if (fgets(buf, sizeof(buf), pfp)) {
 			pno = strtoul(buf, NULL, 0);
 			if (pno == (unsigned long)found_port) {
-				(void)snprintf(port_out, port_sz, "%s", de->d_name);
+				memcpy(port_out, de->d_name, name_len + 1U);
 				fclose(pfp);
 				closedir(dir);
 				return true;
