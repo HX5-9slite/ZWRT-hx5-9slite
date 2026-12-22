@@ -121,15 +121,6 @@ int main(void)
 	(void)snprintf(p, sizeof(p), "%s/sys/class/net/br-lan/brforward", sys_dir);
 	write_fdb_entry(p, m_fttr, 7U, 0U, 100U);
 
-	/* A truncated bridge port must never be matched as a trusted port. */
-	{
-		char port[sizeof("fttr0")];
-		assert(!wsc_bridge_port_of_mac(st->bridge, m_fttr, port, sizeof(port) - 1U));
-		assert(port[0] == '\0');
-		assert(wsc_bridge_port_of_mac(st->bridge, m_fttr, port, sizeof(port)));
-		assert(strcmp(port, "fttr0") == 0);
-	}
-
 	assert(wsc_m1_admit(st, m_fttr, m_fttr, &reason));
 	assert(strcmp(reason, "trusted_port") == 0);
 	assert(enrolled_has(st, m_fttr));

@@ -1318,7 +1318,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 		return false;
 
 	{
-		char host_hdr[sizeof(cred->host) + 2]; /* Allow IPv6 brackets. */
+		char host_hdr[80];
 		if (strncmp(cred->host, "unix:", 5U) == 0) {
 			(void)snprintf(host_hdr, sizeof(host_hdr), "localhost");
 		} else if (strchr(cred->host, ':') != NULL) {
@@ -1328,7 +1328,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 				alen = 60U;
 			(void)snprintf(host_hdr, sizeof(host_hdr), "[%.*s]", (int)alen, cred->host);
 		} else {
-			(void)snprintf(host_hdr, sizeof(host_hdr), "%s", cred->host);
+			(void)snprintf(host_hdr, sizeof(host_hdr), "%.79s", cred->host);
 		}
 		hlen = snprintf(p->tx_buf, sizeof(p->tx_buf),
 				"POST /ubus HTTP/1.1\r\n"
@@ -2446,9 +2446,7 @@ static void handle_rpc_response(struct owrt_peer *p,
 		    strncmp(cred->host, "twin:", 5U) != 0 &&
 		    strncmp(cred->host, "unix:", 5U) != 0 &&
 		    strchr(cred->host, ':') == NULL) {
-			size_t len = strlen(cred->host);
-			if (len < sizeof(nd->mgmt_ip))
-				memcpy(nd->mgmt_ip, cred->host, len + 1);
+			(void)snprintf(nd->mgmt_ip, sizeof(nd->mgmt_ip), "%.45s", cred->host);
 		}
 		(void)snprintf(nd->tx_status, sizeof(nd->tx_status), "authenticated");
 		break;
