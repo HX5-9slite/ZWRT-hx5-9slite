@@ -4,13 +4,16 @@
 // Look for a newer firmware among the GitHub releases of this build and
 // install it.
 //
-// A release is recognised by its image, whose name ends in the revision the
-// build reports in DISTRIB_REVISION, for example sr1010-owrt-r38035-d301503f3e.bin.
-// The number after the "r" counts the commits of the tree, so a larger number
-// is a newer firmware; the tag and the title of the release are free text.
+// Releases are scanned for an image that matches this device's model and whose
+// name ends in the revision the build reports in DISTRIB_REVISION, for example
+// zwrt-zte-zx279133-skyworth_sk-d840n-r38035-d301503f3e.bin. The number after
+// the "r" counts the commits of the tree, so a larger number is a newer
+// firmware; the tag and the title of the release are free text.
+// The model is taken from /tmp/sysinfo/board_name and /tmp/sysinfo/model, or
+// from the single keyword in UCI fwupdate.main.device_match when set.
 //
 //   fwupdate status              what is known, as JSON
-//   fwupdate check               ask GitHub for the latest release
+//   fwupdate check               ask GitHub for the latest release for this model
 //   fwupdate download            fetch and verify the image of that release
 //   fwupdate cancel              stop a running download
 //   fwupdate verify              check the downloaded image before installing
@@ -29,6 +32,7 @@ const CHECK_FILE = STATE_DIR + '/check.json';
 const DOWNLOAD_FILE = STATE_DIR + '/download.json';
 const IMAGE = STATE_DIR + '/firmware.bin';
 const DEFAULT_REPO = 'HX5-9slite/ZWRT-hx5-9slite';
+const MAX_RELEASES = 100;
 const CHECK_INTERVAL = 86400;
 const RETRY_INTERVAL = 3600;
 
@@ -42,7 +46,73 @@ function config() {
 		api_url: s.api_url,
 		mirror: s.mirror,
 		proxy: s.proxy,
+		device_match: s.device_match ? trim(s.device_match) : '',
 		ignore: s.ignore
+	};
+}
+
+// Normalize board_name ("skyworth,sk-d840n"), model ("Skyworth SK-D840N") and
+// image names ("zwrt-zte-zx279133-skyworth_sk-d840n-r...bin") to the same form.
+function normalize_model(s) {
+	let v = replace(lc(s || ''), /[^a-z0-9]+/g, '_');
+
+	return replace(replace(v, /^_+/, ''), /_+$/, '');
+}
+
+function read_first_line(path) {
+	let lines = split(fs.readfile(path) || '', '\n');
+
+	return length(lines) ? trim(lines[0]) : '';
+}
+
+// The manual keyword is a plain substring; automatic candidates must sit on
+// a left token boundary and be followed by an image/revision token (or end)
+// so a base board like "sr1010" does not match a variant like "sr1010-max".
+function model_matches(name, keys, strict) {
+	let norm = normalize_model(name);
+
+	for (let k in keys) {
+		if (!k)
+			continue;
+
+		if (strict) {
+			if (match(norm, regexp('(^|_)' + k + '(_(squashfs|sysupgrade|factory|ubifs|initramfs|ext4|jffs2|combined|owrt|zwrt|firmware|kernel|rootfs|r[0-9]+)(_|$)|$)')))
+				return true;
+		}
+		else if (index(norm, k) >= 0)
+			return true;
+	}
+
+	return false;
+}
+
+function device_model(cfg) {
+	if (cfg.device_match) {
+		let key = normalize_model(cfg.device_match);
+
+		return { display: cfg.device_match, source: 'manual', keys: key ? [ key ] : [] };
+	}
+
+	let board = read_first_line('/tmp/sysinfo/board_name');
+	let model = read_first_line('/tmp/sysinfo/model');
+	let keys = [];
+
+	for (let cand in [ board, model ]) {
+		let key = normalize_model(cand);
+		let seen = false;
+
+		for (let existing in keys)
+			if (existing == key)
+				seen = true;
+
+		if (key && !seen)
+			push(keys, key);
+	}
+
+	return {
+		display: model || board || '',
+		source: 'auto',
+		keys: keys
 	};
 }
 
@@ -122,20 +192,21 @@ function curl(cfg, args) {
 	return err;
 }
 
-function release_image(rel, hx5) {
+function release_image(rel, dev, hx5) {
 	for (let a in rel.assets || []) {
-		if (hx5 && a.name != 'zwrt-hx5-9slite-squashfs-sysupgrade-' + rel.tag_name + '.bin')
+		let name = a.name || '';
+		let m = match(name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
+
+		if (hx5 && name != 'zwrt-hx5-9slite-squashfs-sysupgrade-' + rel.tag_name + '.bin')
 			continue;
 
-		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
-
-		if (!m)
+		if (!m || !model_matches(name, dev.keys, dev.source != 'manual'))
 			continue;
 
 		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
 
 		return {
-			name: a.name,
+			name: name,
 			url: a.browser_download_url,
 			size: a.size,
 			sha256: sha256 ? sha256[1] : null,
@@ -146,56 +217,90 @@ function release_image(rel, hx5) {
 	return null;
 }
 
-// HX5 builds are published as prereleases, which /releases/latest excludes.
-function newest_hx5(releases) {
-	let best = null;
-	let count = -1;
+function fetch_releases(cfg) {
+	let out = STATE_DIR + '/releases.json';
+	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases?per_page=%d',
+		cfg.repo, MAX_RELEASES);
+	let err = curl(cfg, [ '--connect-timeout', '10', '--max-time', '20',
+		'-H', 'Accept: application/vnd.github+json', '-o', out, url ]);
+	let body = err ? null : read_json(out);
 
-	for (let rel in releases) {
-		let rev = parse_revision(rel.tag_name || '');
-		if (rel.draft || !rev || rev.count <= count || !release_image(rel, true)?.sha256)
-			continue;
+	fs.unlink(out);
 
-		best = rel;
-		count = rev.count;
-	}
+	if (err)
+		return { error: err, releases: [] };
 
-	return best;
+	if (type(body) == 'array')
+		return { error: null, releases: body };
+
+	if (type(body) == 'object')
+		return { error: null, releases: [ body ] };
+
+	return { error: 'GitHub sent something that is not a release', releases: [] };
 }
 
 function check() {
 	let cfg = config();
-	let prev = read_json(CHECK_FILE) || {};
+	let dev = device_model(cfg);
 	let hx5 = cfg.repo == DEFAULT_REPO;
-	let url = cfg.api_url || sprintf('https://api.github.com/repos/%s/releases%s', cfg.repo,
-		hx5 ? '' : '/latest');
-	let out = STATE_DIR + '/release.json';
-	let err = curl(cfg, [ '--connect-timeout', '10', '--max-time', '20',
-		'-H', 'Accept: application/vnd.github+json', '-o', out, url ]);
-	let rel = err ? null : read_json(out);
+	// HX5 release filenames omit the CMDC vendor prefix.
+	if (hx5 && dev.source == 'auto' && index(dev.keys, 'cmdc_hx5_9slite') >= 0)
+		push(dev.keys, 'hx5_9slite');
+	let prev = read_json(CHECK_FILE) || {};
+	let keep_prev = !prev.error && prev.model == dev.display && prev.model_source == dev.source;
+	let result = {
+		time: time(),
+		error: null,
+		notice: null,
+		release: keep_prev ? prev.release : null,
+		model: dev.display,
+		model_source: dev.source
+	};
 
-	fs.unlink(out);
+	if (!length(dev.keys)) {
+		result.error = cfg.device_match
+			? 'device_match has no usable characters; set a model keyword in /etc/config/fwupdate'
+			: 'Cannot determine the device model; set device_match in /etc/config/fwupdate';
+		write_json(CHECK_FILE, result);
 
-	if (hx5 && type(rel) == 'array') {
-		rel = newest_hx5(rel);
-		if (!rel)
-			err = 'No compatible HX5-9sLite release with a SHA-256 digest found';
+		return result;
 	}
 
-	if (!err && type(rel) != 'object')
-		err = 'GitHub sent something that is not a release';
+	let res = fetch_releases(cfg);
 
-	let result = { time: time(), error: err, release: prev.release };
+	if (res.error) {
+		result.error = res.error;
+	}
+	else {
+		let best = null;
 
-	if (!err)
-		result.release = {
-			tag: rel.tag_name,
-			name: rel.name || rel.tag_name,
-			url: rel.html_url,
-			published: rel.published_at,
-			notes: rel.body,
-			image: release_image(rel, hx5)
-		};
+		for (let rel in res.releases) {
+			// HX5 builds are published as prereleases.
+			if (rel.draft || (rel.prerelease && !hx5))
+				continue;
+
+			let img = release_image(rel, dev, hx5);
+
+			if (!img || !img.parsed || (hx5 && !img.sha256))
+				continue;
+
+			if (!best || img.parsed.count > best.image.parsed.count)
+				best = {
+					tag: rel.tag_name,
+					name: rel.name || rel.tag_name,
+					url: rel.html_url,
+					published: rel.published_at,
+					notes: rel.body,
+					image: img
+				};
+		}
+
+		if (best)
+			result.release = best;
+		else
+			result.notice = sprintf('No firmware for model "%s" found in the latest %d releases',
+				dev.display, length(res.releases));
+	}
 
 	write_json(CHECK_FILE, result);
 
@@ -228,10 +333,16 @@ function download_state() {
 // What the overview and the update page show.
 function status() {
 	let cfg = config();
+	let dev = device_model(cfg);
 	let fw = running_firmware();
 	let chk = read_json(CHECK_FILE);
-	let img = chk?.release?.image;
 	let update = 'unknown';
+
+	// A cached release checked for another model or keyword must not be offered.
+	if (chk && (chk.model != dev.display || chk.model_source != dev.source))
+		chk = null;
+
+	let img = chk?.release?.image;
 
 	if (!chk?.release)
 		update = 'unchecked';
@@ -247,9 +358,13 @@ function status() {
 	return {
 		firmware: fw,
 		auto_check: cfg.auto_check,
+		device_match: cfg.device_match,
+		model: dev.display,
+		model_source: dev.source,
 		ignore: cfg.ignore,
 		checked: chk?.time,
 		error: chk?.error,
+		notice: chk?.notice,
 		release: chk?.release,
 		update,
 		download: download_state()
@@ -278,6 +393,7 @@ function sha256(path) {
 
 function download() {
 	let cfg = config();
+	let dev = device_model(cfg);
 	let img = read_json(CHECK_FILE)?.release?.image;
 	let cur = download_state();
 
@@ -286,6 +402,9 @@ function download() {
 
 	if (!img?.url || !img?.sha256)
 		return 'The latest release has no image with a revision and a SHA-256 digest';
+
+	if (!model_matches(img.name, dev.keys, dev.source != 'manual'))
+		return 'The release image does not match this device model';
 
 	if (cur.state == 'ready' && cur.sha256 == img.sha256)
 		return null;
@@ -361,10 +480,14 @@ function cancel() {
 
 // The image must still be the one the release names, and sysupgrade must accept it.
 function verify() {
+	let dev = device_model(config());
 	let st = download_state();
 
 	if (st.state != 'ready')
 		return 'No downloaded image';
+
+	if (st.name && !model_matches(st.name, dev.keys, dev.source != 'manual'))
+		return 'The downloaded image does not match this device model';
 
 	if (sha256(IMAGE) != st.sha256)
 		return 'The downloaded image has changed since it was verified';
