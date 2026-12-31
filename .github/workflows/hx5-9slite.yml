@@ -46,7 +46,7 @@ jobs:
           CONFIG_PACKAGE_tailscale=y
           CONFIG_PACKAGE_luci-app-tailscale-community=y
           CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y
-          CONFIG_PACKAGE_kmod-npu-tun=y
+          CONFIG_PACKAGE_kmod-tun=y
           CONFIG_PACKAGE_zmeshd=y
           CONFIG_PACKAGE_luci-app-zmesh=y
           CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y
@@ -58,7 +58,7 @@ jobs:
           fi
           make defconfig
           for key in TARGET_zte_zx279133_DEVICE_cmdc_hx5-9slite TARGET_ROOTFS_INITRAMFS_SEPARATE \
-            PACKAGE_tailscale PACKAGE_kmod-npu-tun PACKAGE_kmod-zte-direct-ge PACKAGE_kmod-zte-npu-pon \
+            PACKAGE_tailscale PACKAGE_kmod-tun PACKAGE_kmod-nnp PACKAGE_nnp-firmware PACKAGE_zte-pon-tools \
             PACKAGE_luci-app-tailscale-community PACKAGE_luci-i18n-tailscale-community-zh-cn \
             PACKAGE_fwupdate PACKAGE_luci-app-fwupdate PACKAGE_luci-i18n-fwupdate-zh-cn \
             PACKAGE_zmeshd PACKAGE_zmesh-ctl PACKAGE_luci-app-zmesh PACKAGE_luci-i18n-zmesh-zh-cn; do
@@ -99,7 +99,8 @@ jobs:
           mkdir release
           cd bin/targets/zte/zx279133
           shopt -u nullglob
-          for pkg in tailscale kmod-npu-tun luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
+          for pkg in tailscale kmod-tun kmod-nnp nnp-firmware zte-pon-tools \
+            luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn \
             fwupdate luci-app-fwupdate luci-i18n-fwupdate-zh-cn \
             luci-app-zte-pon zmeshd zmesh-ctl luci-app-zmesh luci-i18n-zmesh-zh-cn; do
             grep -h "^$pkg - " ./*.manifest
